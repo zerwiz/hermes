@@ -3534,6 +3534,22 @@ class HermesCLI:
             return False
         elif canonical == "help":
             self.show_help()
+        elif canonical == "honcho":
+            import argparse
+
+            from honcho_integration.cli import cmd_status
+
+            cmd_status(argparse.Namespace())
+            if self.agent and getattr(self.agent, "_honcho", None):
+                _cprint(
+                    "  This session: Honcho is active — the model has honcho_* tools "
+                    "and the prompt includes the Honcho integration section.\n"
+                )
+            else:
+                _cprint(
+                    "  This session: Honcho is not active on the agent (disabled, init failed, "
+                    "or no API key). The line above is from global config only.\n"
+                )
         elif canonical == "tools":
             self._handle_tools_command(cmd_original)
         elif canonical == "toolsets":

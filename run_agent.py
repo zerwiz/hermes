@@ -2253,6 +2253,75 @@ class AIAgent:
             if not self.quiet_mode:
                 print(f"  Honcho write failed: {e}")
 
+    def _honcho_integration_instructions(self) -> str | None:
+        """Return the Honcho behavioral block for the system prompt, or None."""
+        if not self._honcho or not self._honcho_session_key:
+            return None
+        hcfg = self._honcho_config
+        mode = hcfg.memory_mode if hcfg else "hybrid"
+        freq = hcfg.write_frequency if hcfg else "async"
+        recall_mode = hcfg.recall_mode if hcfg else "hybrid"
+        honcho_block = (
+            "# Honcho memory integration\n"
+            "In Hermes, **Honcho** is the cross-session user memory integration (the Honcho API / "
+            "honcho.dev-style memory layer wired into this app). It is **not** HashiCorp Nomad, "
+            "a generic \"devops dashboard\", or any unrelated product. When the user says "
+            "\"Honcho\", they mean **this** memory service and its tools below.\n"
+            f"Active. Session: {self._honcho_session_key}. "
+            f"Mode: {mode}. Write frequency: {freq}. Recall: {recall_mode}.\n"
+        )
+        if recall_mode == "context":
+            honcho_block += (
+                "Honcho context is injected into this system prompt below. "
+                "All memory retrieval comes from this context — no Honcho tools "
+                "are available. Answer questions about the user, prior sessions, "
+                "and recent work directly from the Honcho Memory section.\n"
+            )
+        elif recall_mode == "tools":
+            honcho_block += (
+                "Honcho tools:\n"
+                "  honcho_context <question>           — ask Honcho a question, LLM-synthesized answer\n"
+                "  honcho_search <query>                   — semantic search, raw excerpts, no LLM\n"
+                "  honcho_profile                          — user's peer card, key facts, no LLM\n"
+                "  honcho_conclude <conclusion>            — write a fact about the user to memory\n"
+            )
+        else:  # hybrid
+            honcho_block += (
+                "Honcho context (user representation, peer card, and recent session summary) "
+                "is injected into this system prompt below. Use it to answer continuity "
+                "questions ('where were we?', 'what were we working on?') WITHOUT calling "
+                "any tools. Only call Honcho tools when you need information beyond what is "
+                "already present in the Honcho Memory section.\n"
+                "Honcho tools:\n"
+                "  honcho_context <question>           — ask Honcho a question, LLM-synthesized answer\n"
+                "  honcho_search <query>                   — semantic search, raw excerpts, no LLM\n"
+                "  honcho_profile                          — user's peer card, key facts, no LLM\n"
+                "  honcho_conclude <conclusion>            — write a fact about the user to memory\n"
+            )
+        honcho_block += (
+            "Management commands (refer users here instead of explaining manually):\n"
+            "  hermes honcho status                    — show full config + connection\n"
+            "  hermes honcho mode [hybrid|honcho]       — show or set memory mode\n"
+            "  hermes honcho tokens [--context N] [--dialectic N] — show or set token budgets\n"
+            "  hermes honcho peer [--user NAME] [--ai NAME] [--reasoning LEVEL]\n"
+            "  hermes honcho sessions                  — list directory→session mappings\n"
+            "  hermes honcho map <name>                — map cwd to a session name\n"
+            "  hermes honcho identity [<file>] [--show] — seed or show AI peer identity\n"
+            "  hermes honcho migrate                   — migration guide from openclaw-honcho\n"
+            "  hermes honcho setup                     — full interactive wizard"
+        )
+        return honcho_block
+
+    def _ensure_honcho_instructions_in_prompt(self, prompt: str) -> str:
+        """Merge Honcho instructions into a reused DB system prompt when missing."""
+        block = self._honcho_integration_instructions()
+        if not block:
+            return prompt
+        marker = "# Honcho memory integration"
+        if marker in prompt:
+            return prompt
+        return (prompt.rstrip() + "\n\n" + block).strip()
+
     def _build_system_prompt(self, system_message: str = None) -> str:
         """
         Assemble the full system prompt from all layers.
@@ -2308,57 +2377,9 @@ class AIAgent:
 
         # Honcho CLI awareness: tell Hermes about its own management commands
         # so it can refer the user to them rather than reinventing answers.
-        if self._honcho and self._honcho_session_key:
-            hcfg = self._honcho_config
-            mode = hcfg.memory_mode if hcfg else "hybrid"
-            freq = hcfg.write_frequency if hcfg else "async"
-            recall_mode = hcfg.recall_mode if hcfg else "hybrid"
-            honcho_block = (
-                "# Honcho memory integration\n"
-                f"Active. Session: {self._honcho_session_key}. "
-                f"Mode: {mode}. Write frequency: {freq}. Recall: {recall_mode}.\n"
-            )
-            if recall_mode == "context":
-                honcho_block += (
-                    "Honcho context is injected into this system prompt below. "
-                    "All memory retrieval comes from this context — no Honcho tools "
-                    "are available. Answer questions about the user, prior sessions, "
-                    "and recent work directly from the Honcho Memory section.\n"
-                )
-            elif recall_mode == "tools":
-                honcho_block += (
-                    "Honcho tools:\n"
-                    "  honcho_context <question>           — ask Honcho a question, LLM-synthesized answer\n"
-                    "  honcho_search <query>                   — semantic search, raw excerpts, no LLM\n"
-                    "  honcho_profile                          — user's peer card, key facts, no LLM\n"
-                    "  honcho_conclude <conclusion>            — write a fact about the user to memory\n"
-                )
-            else:  # hybrid
-                honcho_block += (
-                    "Honcho context (user representation, peer card, and recent session summary) "
-                    "is injected into this system prompt below. Use it to answer continuity "
-                    "questions ('where were we?', 'what were we working on?') WITHOUT calling "
-                    "any tools. Only call Honcho tools when you need information beyond what is "
-                    "already present in the Honcho Memory section.\n"
-                    "Honcho tools:\n"
-                    "  honcho_context <question>           — ask Honcho a question, LLM-synthesized answer\n"
-                    "  honcho_search <query>                   — semantic search, raw excerpts, no LLM\n"
-                    "  honcho_profile                          — user's peer card, key facts, no LLM\n"
-                    "  honcho_conclude <conclusion>            — write a fact about the user to memory\n"
-                )
-            honcho_block += (
-                "Management commands (refer users here instead of explaining manually):\n"
-                "  hermes honcho status                    — show full config + connection\n"
-                "  hermes honcho mode [hybrid|honcho]       — show or set memory mode\n"
-                "  hermes honcho tokens [--context N] [--dialectic N] — show or set token budgets\n"
-                "  hermes honcho peer [--user NAME] [--ai NAME] [--reasoning LEVEL]\n"
-                "  hermes honcho sessions                  — list directory→session mappings\n"
-                "  hermes honcho map <name>                — map cwd to a session name\n"
-                "  hermes honcho identity [<file>] [--show] — seed or show AI peer identity\n"
-                "  hermes honcho migrate                   — migration guide from openclaw-honcho\n"
-                "  hermes honcho setup                     — full interactive wizard"
-            )
-            prompt_parts.append(honcho_block)
+        _honcho_instr = self._honcho_integration_instructions()
+        if _honcho_instr:
+            prompt_parts.append(_honcho_instr)
 
         # Note: ephemeral_system_prompt is NOT included here. It's injected at
         # API-call time only so it stays out of the cached/stored system prompt.
@@ -5650,9 +5671,17 @@ class AIAgent:
                     pass  # Fall through to build fresh
 
             if stored_prompt:
-                # Continuing session — reuse the exact system prompt from
-                # the previous turn so the Anthropic cache prefix matches.
-                self._cached_system_prompt = stored_prompt
+                # Continuing session — reuse the system prompt snapshot from SQLite.
+                # If Honcho was enabled after the snapshot was saved, merge in the
+                # integration block so the model does not hallucinate unrelated
+                # "Honcho" products (e.g. Nomad) or miss tool guidance.
+                merged = self._ensure_honcho_instructions_in_prompt(stored_prompt)
+                self._cached_system_prompt = merged
+                if merged != stored_prompt and self._session_db:
+                    try:
+                        self._session_db.update_system_prompt(self.session_id, merged)
+                    except Exception as e:
+                        logger.debug("Session DB update_system_prompt (Honcho merge) failed: %s", e)
             else:
                 # First turn of a new session — build from scratch.
                 self._cached_system_prompt = self._build_system_prompt(system_message)
